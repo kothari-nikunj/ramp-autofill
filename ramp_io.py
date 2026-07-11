@@ -214,7 +214,7 @@ def list_category_options(tracking_uuid=None):
 
 def txn_missing(uuid):
     rationale = "ramp-autofill: check real-time missing items before writing memo/category/receipt"
-    payload = {"rationale": rationale, "transaction_uuid": uuid}
+    payload = {"rationale": rationale, "id": uuid}
     resp = _run("transactions", "missing", payload)
     return _unwrap(resp)
 
@@ -260,7 +260,10 @@ def attach_receipt(uuid, pdf_path, rationale=None, dry_run=False, current=None):
     if current.get("uuid") != uuid:
         raise ValueError("current record uuid does not match transaction uuid")
     if current.get("receipt_uuids"):
-        raise ValueError("refusing to attach: transaction already has a receipt " + uuid)
+        raise ValueError(
+            "refusing to attach to " + uuid + ": transaction already has receipt(s) "
+            + ",".join(current["receipt_uuids"])
+        )
     missing = current.get("missing")
     if isinstance(missing, dict) and missing.get("missing_receipt") is False:
         raise ValueError("refusing to attach: Ramp does not require a receipt on " + uuid)
