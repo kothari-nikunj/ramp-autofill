@@ -1,0 +1,13 @@
+# Real financial data and personal config — never commit
+output/
+receipts/
+style.local.md
+config.local.json
+PLAN.md
+
+# Environment / build
+.venv/
+__pycache__/
+*.pyc
+.DS_Store
+*.pdf
