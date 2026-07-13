@@ -109,15 +109,17 @@ def get_tracking_category_uuid():
 
     chosen = candidates[0]
     _tracking_category_uuid = chosen["tracking_category_uuid"]
+    config = {}
+    if os.path.exists(CONFIG_PATH):
+        try:
+            with open(CONFIG_PATH) as f:
+                config = json.load(f)
+        except json.JSONDecodeError:
+            pass
+    config["tracking_category_uuid"] = _tracking_category_uuid
+    config["tracking_category_name"] = chosen.get("name")
     with open(CONFIG_PATH, "w") as f:
-        json.dump(
-            {
-                "tracking_category_uuid": _tracking_category_uuid,
-                "tracking_category_name": chosen.get("name"),
-            },
-            f,
-            indent=2,
-        )
+        json.dump(config, f, indent=2)
     return _tracking_category_uuid
 
 
