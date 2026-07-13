@@ -4,9 +4,20 @@ Usage: python3 apply_writes.py --proposals output/catmemo_proposals.json \
            --receipts output/receipt_verified.json --txns output/txns.json \
            [--only-uuids u1,u2] [--dry-run]
 
-Refuses to run unless output/APPROVED exists (written only after the user's
-explicit go). Each write goes through ramp_io's no-overwrite guard with the
-freshly fetched record. Results land in output/write_results.json.
+Write authorization comes from automation_mode in config.local.json:
+  report_only          - real writes disabled entirely (--dry-run still works)
+  gated (default)      - requires output/APPROVED, written after the user's
+                         explicit go on the proposed-actions table
+  auto_high_confidence - standing approval; only confidence=="high" proposals
+                         are written, everything else is left for review
+  full_auto            - standing approval; high+medium written, low left
+
+Every proposal row should carry "confidence" (high|medium|low); a missing
+field defaults to "medium". Low-confidence proposals are never written in
+any mode. Verified receipts (verdict=="attach") are not confidence-tiered —
+the verification gate is their bar — so they attach in every mode that
+writes at all. Each write goes through ramp_io's no-overwrite guard with
+the freshly fetched record. Results land in output/write_results.json.
 """
 import argparse
 import json
@@ -20,6 +31,38 @@ OUTPUT_DIR = os.path.join(SCRIPT_DIR, "output")
 APPROVED_PATH = os.path.join(OUTPUT_DIR, "APPROVED")
 WRITE_RESULTS_PATH = os.path.join(OUTPUT_DIR, "write_results.json")
 
+WRITEABLE_CONFIDENCE = {
+    "gated": ("high", "medium"),
+    "auto_high_confidence": ("high",),
+    "full_auto": ("high", "medium"),
+}
+
+
+def automation_mode():
+    try:
+        with open(ramp_io.CONFIG_PATH) as f:
+            mode = json.load(f).get("automation_mode", "gated")
+    except (FileNotFoundError, json.JSONDecodeError):
+        return "gated"
+    if mode not in ("report_only",) + tuple(WRITEABLE_CONFIDENCE):
+        sys.exit(f"invalid automation_mode {mode!r} in config.local.json; "
+                 "use report_only, gated, auto_high_confidence, or full_auto")
+    return mode
+
+
+def resolve_approval(mode, dry_run):
+    if dry_run:
+        return "DRY RUN ONLY - not approved"
+    if mode == "report_only":
+        sys.exit("automation_mode is report_only - real writes disabled; "
+                 "use --dry-run, or change automation_mode in config.local.json")
+    if mode == "gated":
+        try:
+            return open(APPROVED_PATH).read().strip()
+        except FileNotFoundError:
+            sys.exit(APPROVED_PATH + " not found - no explicit user approval recorded; refusing to write")
+    return "standing approval: automation_mode=" + mode + " in config.local.json"
+
 
 def main():
     ap = argparse.ArgumentParser()
@@ -30,12 +73,10 @@ def main():
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args()
 
-    try:
-        approval = open(APPROVED_PATH).read().strip()
-    except FileNotFoundError:
-        if not args.dry_run:
-            sys.exit(APPROVED_PATH + " not found - no explicit user approval recorded; refusing to write")
-        approval = "DRY RUN ONLY - not approved"
+    mode = automation_mode()
+    approval = resolve_approval(mode, args.dry_run)
+    writeable = WRITEABLE_CONFIDENCE.get(mode, WRITEABLE_CONFIDENCE["gated"])
+    print(f"automation_mode: {mode}", file=sys.stderr)
 
     txns = {t["uuid"]: t for t in json.load(open(args.txns))}
     proposals = json.load(open(args.proposals))
@@ -46,6 +87,12 @@ def main():
     for p in proposals:
         uuid = p["uuid"]
         if only and uuid not in only:
+            continue
+        confidence = p.get("confidence", "medium")
+        if confidence not in writeable:
+            results.append({"uuid": uuid, "action": "edit",
+                            "status": "skipped_needs_review", "confidence": confidence})
+            print(results[-1], flush=True)
             continue
         current = txns[uuid]
         memo = None if (current.get("memo") or "").strip() else p.get("proposed_memo")

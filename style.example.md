@@ -7,8 +7,13 @@
 - Receipt scope: [all transactions | only where Ramp requires a receipt]
 - Overwrite policy: [fill blanks only (recommended) | may upgrade generic memos]
 - Mailboxes: [which Gmail account(s) hold your receipts]
-- Write gating: [pause for explicit approval before production writes (recommended)]
+- Automation mode: [report_only | gated (recommended first) |
+  auto_high_confidence | full_auto — also set "automation_mode" in
+  config.local.json; that's what apply_writes.py actually enforces]
 - Home timezone: [e.g. America/Los_Angeles — Ramp transaction_time is UTC]
+- Lookback window: [days per run; default 90. Receipts older than ~90 days
+  are harder to find (expired links, rotated mailboxes), so very long
+  windows mostly add flags]
 
 ## Org context
 - [Company, your role, card/spend-program names worth knowing]

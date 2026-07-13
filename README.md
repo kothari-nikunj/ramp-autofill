@@ -26,10 +26,13 @@ even if a subagent misbehaves or a prompt gets ignored.
   a non-empty memo, a set category, or an existing receipt
   (`ramp_io.py:230-232`, `263-265`). This isn't a prompt instruction the
   model could skip; the function raises before building the request.
-- **Approval-file gate.** `apply_writes.py` refuses to make real writes
-  unless `output/APPROVED` exists — a file only written after the user gives
-  explicit go on a proposed-actions table. Without it, only `--dry-run` is
-  allowed.
+- **Write authorization is code-enforced per automation mode.** In `gated`
+  mode (the default), `apply_writes.py` refuses real writes unless
+  `output/APPROVED` exists — a file only written after the user gives
+  explicit go on a proposed-actions table. In `report_only` mode it refuses
+  real writes entirely. The standing-approval modes only write the
+  confidence tiers they allow, and low-confidence proposals are never
+  written in any mode. See "Automation modes" below.
 - **A confidence bar for attaching receipts**, applied by the strongest
   available model on a fresh context per batch:
   - Amount within $0.50 or 1% of the transaction amount, OR a tip case —
@@ -57,9 +60,9 @@ pipeline. Deterministic work lives in the scripts below; judgment
 
 1. **Phase -1 — learn your style (first run only).** Copies
    `style.example.md` to `style.local.md`, asks 4 setup questions (receipt
-   scope, overwrite policy, which mailboxes hold receipts, write gating),
-   then samples ~100 already-coded transactions from the last 6-12 months
-   and has a subagent infer memo and category conventions into
+   scope, overwrite policy, which mailboxes hold receipts, automation
+   mode), then samples ~100 already-coded transactions from the last 6-12
+   months and has a subagent infer memo and category conventions into
    `style.local.md` for the user to correct.
 2. **Phase 0 — preconditions.** Confirms `ramp auth status` shows
    production authenticated, that Gmail/Calendar MCP tools are reachable,
@@ -78,11 +81,13 @@ pipeline. Deterministic work lives in the scripts below; judgment
    option chart and the user's category rules), memo generation (with
    Calendar-matched context), and receipt verification (the confidence bar
    above) each run as separate subagent passes.
-6. **Phase 4 — gated writes.** First run stops after producing
-   `output/proposed-actions.md` and waits for explicit approval
-   (`output/APPROVED`). `apply_writes.py` then executes each write through
-   `ramp_io.py`'s no-overwrite guard, using a freshly fetched record per
-   transaction.
+6. **Phase 4 — writes, per automation mode.** Every run first produces
+   `output/proposed-actions.md`. What happens next depends on the
+   automation mode (table below): `report_only` stops there, `gated` waits
+   for your explicit approval (`output/APPROVED`), the auto modes proceed
+   on the confidence tiers they allow. `apply_writes.py` executes each
+   write through `ramp_io.py`'s no-overwrite guard, using a freshly
+   fetched record per transaction.
 7. **Phase 5 — report + grade.** Writes a run report with counts across the
    three ledger buckets. Grading is never done by the builder session: a
    fresh-context grader agent audits 15 random completed transactions by
@@ -90,50 +95,85 @@ pipeline. Deterministic work lives in the scripts below; judgment
    receipt) and confirms the verification gate flags it, then re-runs the
    tool and confirms it's a no-op.
 
-## Requirements
+## Automation modes
 
-- macOS with Full Disk Access granted to your terminal, for the iMessage
-  leg. On other platforms (or without Full Disk Access) the pipeline
-  degrades to Gmail-only receipt discovery.
-- Python 3.8+.
-- The [`ramp` CLI](https://github.com/ramp-public/ramp-cli) installed and
-  authenticated (`ramp auth login`):
-  `curl -fsSL https://agents.ramp.com/install.sh | sh` (or
-  `brew install ramp-public/ramp/ramp-cli`, or
-  `uv tool install git+https://github.com/ramp-public/ramp-cli.git`).
-- Claude Code with Gmail and Google Calendar MCP connectors configured.
-- `uv` (`uv venv .venv && uv pip install --python .venv/bin/python playwright`)
-  or plain `python3 -m venv .venv && .venv/bin/pip install playwright` —
-  Playwright installs into a local `.venv`; the Chromium download is free.
+One setting — `"automation_mode"` in `config.local.json` (gitignored) —
+picks the shape. Chosen during first-run setup; change it any time.
+`apply_writes.py` enforces it in code, so the mode holds even if a prompt
+is misread.
+
+| Mode | What writes | When to use |
+| --- | --- | --- |
+| `report_only` | Nothing, ever. Run ends at the proposed-actions table + flags. | Trust-building, or read-only audits. |
+| `gated` (default) | High + medium proposals and verified receipts, after you approve the table. | First runs; anyone who wants eyes on every batch. |
+| `auto_high_confidence` | High-confidence proposals and verified receipts, no pause. Medium lands in the report for review. | The recurring sweet spot. |
+| `full_auto` | High + medium proposals and verified receipts, no pause. | Once you've watched a few runs. |
+
+Low-confidence proposals are never written in any mode — they always flag.
+Verified receipts aren't confidence-tiered: the verification gate (amount,
+date, merchant, tip-shape) is their bar, so they attach in every mode that
+writes at all.
+
+Re-runs are idempotent by construction (complete transactions are skipped;
+overwrites are hard-refused in code), so scheduling is safe: a weekly run in
+`auto_high_confidence` via Claude Code scheduled agents or cron
+(`claude -p "run the ramp-autofill skill"`) keeps new spend coded within
+days.
+
+## What you need
+
+Everything is free; nothing runs remotely. `preflight.py` (run by
+`setup.sh`) checks each local item and tells you exactly what's missing.
+
+| Dependency | Needed for | Get it | Checked by |
+| --- | --- | --- | --- |
+| [`ramp` CLI](https://github.com/ramp-public/ramp-cli), authenticated | All Ramp reads and writes | `curl -fsSL https://agents.ramp.com/install.sh \| sh` (or `brew install ramp-public/ramp/ramp-cli`), then `ramp auth login` | preflight (FAIL → BLOCKED) |
+| Claude Code | The orchestrator that runs SKILL.md | [claude.com/claude-code](https://claude.com/claude-code) | you — it's what you're typing into |
+| Gmail MCP connector in Claude Code | Email receipt discovery | Connect Gmail in Claude Code / claude.ai settings | not checkable from Python — the skill confirms with one cheap search at Phase 0 |
+| Google Calendar MCP connector | Naming the counterparty in meal/coffee memos | Connect Google Calendar the same way | same as above |
+| Python 3.8+ | All scripts | macOS ships with it | preflight |
+| Playwright + Chromium in `.venv` | Rendering receipt links/emails to PDF | `./setup.sh` installs both (Chromium download is free) | preflight (FAIL → BLOCKED) |
+| macOS + Full Disk Access for your terminal | iMessage text-receipt links (`chat.db`) | System Settings → Privacy & Security → Full Disk Access | preflight — **optional**: missing → WARN, pipeline runs Gmail-only (DEGRADED) |
+
+Notes:
+- The Ramp CLI's auth token expires after a short while; re-run
+  `ramp auth login` when preflight reports BLOCKED on auth. The tool never
+  logs in for you.
+- Without the Calendar connector, memos fall back to generic wording
+  ("Coffee", "Lunch") — still valid, just never named.
 - Run all commands from the repo root.
 
 ## Install
 
+Two commands, then talk to Claude Code:
+
 ```
 git clone <this repo> ~/.claude/skills/ramp-autofill
-# or clone anywhere and invoke SKILL.md directly
-
-cd ~/.claude/skills/ramp-autofill
-uv venv .venv && uv pip install --python .venv/bin/python playwright
-# or without uv: python3 -m venv .venv && .venv/bin/pip install playwright
-.venv/bin/python -m playwright install chromium
-
-cp style.example.md style.local.md   # or skip — Phase -1 fills it for you
-
-python3 preflight.py   # run first — checks CLI, auth, venv, chat.db, style.local.md
+cd ~/.claude/skills/ramp-autofill && ./setup.sh
 ```
+
+`setup.sh` creates the `.venv`, installs Playwright + Chromium, copies
+`style.example.md` to `style.local.md`, and runs `preflight.py`, which
+prints PASS/WARN/FAIL per prerequisite and a final READY / DEGRADED
+(Gmail-only) / BLOCKED verdict with a one-line remedy for anything missing.
+
+Then open Claude Code and say: **"run the ramp-autofill skill"**. The first
+run walks you through setup (4 questions, learns your memo/category style
+from your own coded history, auto-discovers your org's category chart) and
+ends at a proposed-actions table for your approval.
 
 ## Files
 
 | File | Purpose |
 | --- | --- |
 | `SKILL.md` | The orchestration runbook Claude Code follows — phases, hard safety rules, subagent prompts. |
+| `setup.sh` | One-command setup: venv + Playwright + Chromium + style template + preflight. |
 | `preflight.py` | Run first: checks Python version, the `ramp` CLI, auth, tracking category, Playwright/Chromium, `chat.db` access, and `style.local.md`. Prints PASS/WARN/FAIL per check and a READY/DEGRADED/BLOCKED verdict. |
 | `style.example.md` | Template for personal config (org context, category rules, memo style, calendar-matching quirks). Copy to `style.local.md`, which is gitignored. |
 | `imessage_receipts.py` | Read-only scan of macOS `chat.db` for receipt links; decodes `attributedBody`, emits URLs/domains/amounts only, never message text. |
 | `render_receipt.py` | Renders a receipt URL or raw HTML to PDF via local headless Chromium (Playwright); detects expired/login-wall pages. |
 | `ramp_io.py` | Subprocess wrapper around the `ramp` CLI. Enforces the command allowlist and no-overwrite guards; auto-discovers the org's tracking category into `config.local.json` (gitignored) on first use. |
-| `apply_writes.py` | Executes approved proposals against production, one CLI call at a time, gated on `output/APPROVED`. |
+| `apply_writes.py` | Executes proposals against production, one CLI call at a time, authorized per `automation_mode` (approval file in `gated`, confidence tiers in the auto modes). |
 
 ## Caveats
 
